@@ -65,7 +65,37 @@ class ViewerSession(
         scope.launch { begin() }
     }
 
-    fun setMuted(m: Boolean) { muted = m; audio?.setEnabled(!m) }
+    private val _talking = MutableStateFlow(false)
+    val talking: StateFlow<Boolean> = _talking
+    private var micSource: org.webrtc.AudioSource? = null
+    private var micTrack: AudioTrack? = null
+    private var audioTx: RtpTransceiver? = null
+
+    fun setMuted(m: Boolean) { muted = m; applyIncoming() }
+
+    private fun applyIncoming() { audio?.setEnabled(!muted && !_talking.value) }
+
+    /**
+     * Push-to-talk toward the camera phone. The mic is attached to the already negotiated audio
+     * transceiver only while talking (so the mic is idle otherwise) and incoming audio is paused
+     * meanwhile (half-duplex) so the camera's speaker cannot echo back. Caller needs RECORD_AUDIO.
+     */
+    fun setTalking(on: Boolean) {
+        val tx = audioTx ?: return
+        if (on == _talking.value) return
+        runCatching {
+            if (on) {
+                val src = micSource ?: webrtc.factory.createAudioSource(org.webrtc.MediaConstraints()).also { micSource = it }
+                val t = micTrack ?: webrtc.factory.createAudioTrack("laddu-talk", src).also { micTrack = it }
+                t.setEnabled(true)
+                tx.sender.setTrack(t, false)
+            } else {
+                tx.sender.setTrack(null, false)
+            }
+            _talking.value = on
+            applyIncoming()
+        }.onFailure { android.util.Log.w("Laddu", "talk toggle failed", it) }
+    }
 
     fun setQuality(q: StreamQuality) {
         quality = q
@@ -79,6 +109,7 @@ class ViewerSession(
         stopped = true
         fire(LiveEvent.UserStop) // tears down synchronously
         scope.cancel()
+        webrtc.callAudio(false)
     }
 
     fun cameraOffline() = fire(LiveEvent.CameraOffline)
@@ -121,6 +152,7 @@ class ViewerSession(
                 return
             }
             sessionId = sid
+            webrtc.callAudio(true)
 
             attempt = scope.launch {
                 launch {
@@ -144,6 +176,9 @@ class ViewerSession(
                                 // flip the flag and drain under the same lock the candidate path uses, so none is lost
                                 val queued = synchronized(pendingRemote) { remoteSet = true; pendingRemote.toList().also { pendingRemote.clear() } }
                                 queued.forEach { conn.addIceCandidate(it) }
+                                // answer the camera's audio as send+receive so we can talk back (track is attached on demand)
+                                audioTx = conn.transceivers.firstOrNull { it.mediaType == org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
+                                    ?.also { it.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV }
                                 val answer = conn.createAnswerSuspend()
                                 conn.setLocalSuspend(answer)
                                 signaling.setAnswer(cameraId, sid, SessionDescriptionDoc(answer.type.canonicalForm(), answer.description))
@@ -199,7 +234,7 @@ class ViewerSession(
             android.util.Log.i("Laddu", "viewer got track ${t.receiver.track()?.kind()}")
             when (val track = t.receiver.track()) {
                 is VideoTrack -> { track.setEnabled(true); _video.value = track }
-                is AudioTrack -> { audio = track; track.setEnabled(!muted) }
+                is AudioTrack -> { audio = track; applyIncoming() }
             }
         }
 
@@ -219,9 +254,13 @@ class ViewerSession(
         attempt?.cancel(); attempt = null
         _video.value = null
         audio = null
+        _talking.value = false
+        audioTx = null
         runCatching { pc?.close() }
         runCatching { pc?.dispose() }
         pc = null
+        runCatching { micTrack?.dispose() }; micTrack = null
+        runCatching { micSource?.dispose() }; micSource = null
         remoteSet = false
         synchronized(pendingRemote) { pendingRemote.clear() }
         val sid = sessionId

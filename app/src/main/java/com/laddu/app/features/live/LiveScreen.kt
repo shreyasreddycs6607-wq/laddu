@@ -25,6 +25,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.VolumeOff
@@ -49,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -95,6 +98,7 @@ data class LiveUi(
     val video: VideoTrack? = null,
     val cameraOnline: Boolean = true,
     val blockedByWifiOnly: Boolean = false,
+    val talking: Boolean = false,
 )
 
 @HiltViewModel
@@ -119,9 +123,12 @@ class LiveViewModel @Inject constructor(
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val ui: StateFlow<LiveUi> = combine(
-        sessionFlow.flatMapLatest { s -> if (s == null) flowOf(Triple(LiveState.IDLE, null as String?, null as VideoTrack?)) else combine(s.state, s.message, s.video, ::Triple) },
+        sessionFlow.flatMapLatest { s ->
+            if (s == null) flowOf(Pair(Triple(LiveState.IDLE, null as String?, null as VideoTrack?), false))
+            else combine(combine(s.state, s.message, s.video, ::Triple), s.talking, ::Pair)
+        },
         muted, quality, blocked,
-    ) { (st, msg, vid), m, q, b -> LiveUi(st, msg, m, q, vid, cameraOnline, b) }
+    ) { (sv, talk), m, q, b -> LiveUi(sv.first, sv.second, m, q, sv.third, cameraOnline, b, talk) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LiveUi())
 
     init { viewModelScope.launch { quality.value = settings.networkSettings.first().defaultQuality } }
@@ -157,6 +164,8 @@ class LiveViewModel @Inject constructor(
     fun stop() {
         session?.stop(); session = null; sessionFlow.value = null
     }
+
+    fun toggleTalk() { session?.let { it.setTalking(!it.talking.value) } }
 
     fun toggleMute() { muted.value = !muted.value; session?.setMuted(muted.value) }
 
@@ -196,9 +205,21 @@ fun LiveScreen(
     androidx.activity.compose.BackHandler(enabled = fullscreen) { onFullscreenChange(false) }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onFullscreenChange(false) } }
 
+    val ctx = LocalContext.current
+    val micPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) vm.toggleTalk() else Toast.makeText(ctx, "Allow the microphone to talk to your pet", Toast.LENGTH_LONG).show()
+    }
+    val onTalk = {
+        val ok = androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (ok) vm.toggleTalk() else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+    }
+
     LiveContent(
         ui = ui, cameraName = cameraName, fullscreen = fullscreen, eglContext = vm.eglContext,
-        onToggleMute = vm::toggleMute, onQuality = vm::setQuality, onReconnect = vm::reconnect,
+        onTalk = onTalk, onToggleMute = vm::toggleMute, onQuality = vm::setQuality, onReconnect = vm::reconnect,
         onFullscreen = { onFullscreenChange(!fullscreen) }, onAllowMobile = vm::allowOnMobileData,
     )
 }
@@ -210,6 +231,7 @@ fun LiveContent(
     fullscreen: Boolean,
     eglContext: org.webrtc.EglBase.Context?,
     onToggleMute: () -> Unit,
+    onTalk: () -> Unit = {},
     onQuality: (StreamQuality) -> Unit,
     onReconnect: () -> Unit,
     onFullscreen: () -> Unit,
@@ -231,7 +253,7 @@ fun LiveContent(
             }
         }
         Box(
-            Modifier.fillMaxWidth().then(if (fullscreen) Modifier.weight(1f) else Modifier.aspectRatio(4f / 3f)).background(Color.Black),
+            Modifier.fillMaxWidth().then(if (fullscreen) Modifier.weight(1f) else Modifier.padding(horizontal = 12.dp).aspectRatio(4f / 3f).clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))).background(Color.Black),
             contentAlignment = Alignment.Center,
         ) {
             if (eglContext != null && ui.video != null) {
@@ -260,7 +282,8 @@ fun LiveContent(
                 }
             }
             if (ui.state == LiveState.LIVE) {
-                Row(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
+                Row(Modifier.align(Alignment.TopEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (ui.talking) StatusPill("🎙 Talking", Tone.WARN, Modifier.testTag("talking_pill"))
                     StatusPill("🔴 LIVE", Tone.BAD)
                 }
             }
@@ -273,6 +296,10 @@ fun LiveContent(
                 Button(onAllowMobile) { Text("Use mobile data this time") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                ControlButton(
+                    if (ui.talking) Icons.Filled.Mic else Icons.Filled.MicOff, if (ui.talking) "Stop talking" else "Talk", "talk_button", onTalk, fullscreen,
+                    enabled = ui.state == LiveState.LIVE, highlighted = ui.talking,
+                )
                 ControlButton(if (ui.muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, if (ui.muted) "Unmute" else "Mute", "mute_button", onToggleMute, fullscreen)
                 ControlButton(Icons.Filled.CameraAlt, "Snapshot", "snapshot_button", {
                     renderer?.addFrameListener({ bmp -> saveSnapshot(ctx, bmp) }, 1f)
@@ -289,7 +316,7 @@ fun LiveContent(
                     }
                 }
                 Text(
-                    "Video and audio travel directly between your phones (encrypted). Lower quality uses less data.",
+                    "Tap Talk to speak through the camera phone. While you talk, its sound is paused so you don't hear an echo. Video and audio are encrypted. Lower quality uses less data.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
                 )
@@ -299,14 +326,14 @@ fun LiveContent(
 }
 
 @Composable
-private fun ControlButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tag: String, onClick: () -> Unit, dark: Boolean, enabled: Boolean = true) {
+private fun ControlButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tag: String, onClick: () -> Unit, dark: Boolean, enabled: Boolean = true, highlighted: Boolean = false) {
     if (!dark) { // same round quick-action look as the Home screen; fullscreen keeps the bare white icons over the video
-        com.laddu.app.core.ui.components.QuickAction(icon, label, onClick, Modifier.testTag(tag), enabled)
+        com.laddu.app.core.ui.components.QuickAction(icon, label, onClick, Modifier.testTag(tag), enabled, highlighted)
         return
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         IconButton(onClick, enabled = enabled, modifier = Modifier.testTag(tag)) {
-            Icon(icon, null, tint = if (dark) Color.White else MaterialTheme.colorScheme.primary) // the visible label below is the accessible name
+            Icon(icon, null, tint = if (highlighted) Color(0xFFFF6B6B) else Color.White) // the visible label below is the accessible name
         }
         Text(label, style = MaterialTheme.typography.labelLarge, color = if (dark) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
     }

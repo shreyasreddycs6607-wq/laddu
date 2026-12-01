@@ -140,6 +140,7 @@ class LiveStreamCoordinator @Inject constructor(
         feeder?.enabled = peers.isNotEmpty()
         retune()
         if (peers.isEmpty()) audioTrack?.setEnabled(true) // idle: no peer, nothing is captured
+        webrtc.callAudio(peers.isNotEmpty()) // viewer's talk-back comes out of the loudspeaker
     }
 
     /** Source resolution = best quality any viewer wants (capped by heat); each peer is trimmed down individually. */
@@ -191,5 +192,6 @@ class LiveStreamCoordinator @Inject constructor(
         runCatching { audioSource?.dispose() }; audioSource = null
         peers.clear()
         _active.value = 0
+        webrtc.callAudio(false)
     }
 }

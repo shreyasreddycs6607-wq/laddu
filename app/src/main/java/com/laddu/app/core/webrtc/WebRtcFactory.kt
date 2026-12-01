@@ -24,6 +24,26 @@ class WebRtcFactory @Inject constructor(@ApplicationContext private val ctx: Con
     /** Receives raw microphone PCM while a live session owns the mic (feeds bark detection). */
     @Volatile var micSink: ((ByteArray, Int, Int) -> Unit)? = null // data, sampleRate, channels
 
+    private var savedMode: Int? = null
+
+    /**
+     * Route call audio through the loudspeaker while a live session is open. Without this, WebRTC's
+     * voice-communication stream goes to the earpiece on phones, so talk-back would be nearly inaudible.
+     */
+    @Synchronized
+    fun callAudio(on: Boolean) {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+        if (on) {
+            if (savedMode == null) savedMode = am.mode
+            am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION") am.isSpeakerphoneOn = true
+        } else {
+            val m = savedMode ?: return
+            @Suppress("DEPRECATION") am.isSpeakerphoneOn = false
+            am.mode = m; savedMode = null
+        }
+    }
+
     val factory: PeerConnectionFactory by lazy {
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(ctx).createInitializationOptions()
