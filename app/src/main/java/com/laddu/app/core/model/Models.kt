@@ -119,8 +119,8 @@ enum class AiPerformanceMode(val label: String) {
 }
 
 enum class StreamQuality(val label: String, val width: Int, val height: Int, val fps: Int, val maxKbps: Int) {
-    LOW("Low", 320, 240, 10, 250),
-    MEDIUM("Medium", 640, 480, 15, 800),
+    LOW("Low", 426, 240, 10, 250),
+    MEDIUM("Medium", 854, 480, 15, 800),
     HIGH("High", 1280, 720, 24, 2000);
 
     fun capped(max: StreamQuality) = if (ordinal > max.ordinal) max else this

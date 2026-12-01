@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,6 +41,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -120,6 +122,7 @@ data class CameraDashboardState(
     val monitor: MonitorUi = MonitorUi(),
     val desired: Boolean = false,
     val cloudEnabled: Boolean = true,
+    val batterySaver: Boolean = true,
 )
 
 @HiltViewModel
@@ -132,13 +135,14 @@ class CameraDashboardViewModel @Inject constructor(
 ) : ViewModel() {
 
     val state: StateFlow<CameraDashboardState> =
-        combine(holder.ui, settings.monitoringDesired, settings.localOnly) { m, d, local ->
-            CameraDashboardState(m, d, cloudEnabled = !local)
+        combine(holder.ui, settings.monitoringDesired, settings.localOnly, settings.cameraSettings) { m, d, local, cam ->
+            CameraDashboardState(m, d, cloudEnabled = !local, batterySaver = cam.batterySaver)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CameraDashboardState())
 
     // The OS may have killed the process (crash, OEM cleanup); monitoring was still wanted, so bring it back.
     init { viewModelScope.launch { if (settings.monitoringDesired.first() && !holder.ui.value.running) controller.start() } }
 
+    fun setSaver(on: Boolean) { viewModelScope.launch { settings.updateCamera { it.copy(batterySaver = on) } } }
     fun start() { viewModelScope.launch { controller.start() } }
     fun stop() { viewModelScope.launch { controller.stop() } }
 }
@@ -176,6 +180,7 @@ fun CameraDashboardScreen(
         permanentlyDenied = askedOnce && !perms.camera,
         onStart = startRequested,
         onStop = vm::stop,
+        onSaver = vm::setSaver,
         onGrant = { askedOnce = true; startAfterGrant = false; launcher.launch(perms.missing.toTypedArray()) },
         onOpenAppSettings = { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))) },
         onPairing = onPairing,
@@ -192,6 +197,7 @@ fun CameraDashboardContent(
     permanentlyDenied: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
+    onSaver: (Boolean) -> Unit = {},
     onGrant: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onPairing: () -> Unit,
@@ -202,6 +208,7 @@ fun CameraDashboardContent(
 ) {
     val m = state.monitor
     val s = m.status
+    var showPreview by remember { mutableStateOf(false) } // battery saver hides the live preview until asked
     val header: @Composable () -> Unit = {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Column {
@@ -230,13 +237,29 @@ fun CameraDashboardContent(
     val previewBlock: @Composable () -> Unit = {
             Spacer(Modifier.height(12.dp))
             Box(
-                Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(20.dp)).background(Color.Black).testTag("preview_area"),
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp)).background(Color.Black).testTag("preview_area")
+                    .clickable(enabled = m.running && m.saver) { showPreview = !showPreview },
                 contentAlignment = Alignment.Center,
             ) {
-                if (m.running) preview()
+                if (m.running && (!m.saver || showPreview)) preview()
+                else if (m.running) Text("Preview is off to save battery. Tap to show it.", color = Color.White.copy(alpha = 0.7f), textAlign = TextAlign.Center, modifier = Modifier.padding(24.dp))
                 else Text("Live preview appears when monitoring starts", color = Color.White.copy(alpha = 0.7f), textAlign = TextAlign.Center, modifier = Modifier.padding(24.dp))
             }
 
+            Spacer(Modifier.height(10.dp))
+            InfoCard(Modifier.testTag("battery_saver_card")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Battery saver", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (m.saver && !state.batterySaver) "On automatically: the battery is low. Plug the phone in to go back to full speed."
+                            else "Lower resolution, fewer frames, lighter AI, no live preview, calmer Wi-Fi. Dog and bark alerts keep working. Turn the screen off to save even more.",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(state.batterySaver, onSaver, Modifier.testTag("battery_saver_switch"))
+                }
+            }
             m.error?.let { Spacer(Modifier.height(10.dp)); ErrorBanner(it, Modifier.testTag("camera_error")) }
             m.warning?.let { Spacer(Modifier.height(10.dp)); ErrorBanner(it) }
 

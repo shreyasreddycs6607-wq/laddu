@@ -60,6 +60,7 @@ class ClipRecorder @Inject constructor(
     private val ring = ArrayDeque<ClipFrame>()
     private var lastFrameAt = 0L
     @Volatile var thermal: ThermalLevel = ThermalLevel.NORMAL
+    @Volatile var saver = false
     @Volatile private var cam = CameraSettings()
     @Volatile private var rec = RecordingSettings()
     private var watching = false
@@ -70,7 +71,7 @@ class ClipRecorder @Inject constructor(
         val primaryId: String get() = events.first()
     }
     private var capture: Capture? = null
-    private val frameInterval get() = when (thermal) { ThermalLevel.NORMAL -> 250L; ThermalLevel.WARM -> 500L; ThermalLevel.HOT -> 1000L }
+    private val frameInterval get() = (when (thermal) { ThermalLevel.NORMAL -> 250L; ThermalLevel.WARM -> 500L; ThermalLevel.HOT -> 1000L }) * (if (saver) 2 else 1)
 
     private fun ensureWatching() {
         if (watching) return

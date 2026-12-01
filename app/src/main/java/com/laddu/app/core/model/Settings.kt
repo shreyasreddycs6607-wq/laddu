@@ -5,7 +5,7 @@ import org.json.JSONObject
 enum class CameraFacing { BACK, FRONT }
 
 enum class VideoResolution(val label: String, val width: Int, val height: Int) {
-    VGA("480p (older phones)", 640, 480),
+    VGA("480p (older phones)", 854, 480),
     HD("720p", 1280, 720),
     FULL_HD("1080p", 1920, 1080)
 }
@@ -27,10 +27,12 @@ data class CameraSettings(
     val clipPreSec: Int = 5,
     val clipDuringSec: Int = 10,
     val clipPostSec: Int = 5,
+    /** Fewer frames, less AI, no preview and a relaxed Wi-Fi lock: for a camera phone that must last all day. */
+    val batterySaver: Boolean = true,
     val updatedAtMs: Long = 0,
 ) {
     fun toJson() = JSONObject().apply {
-        put("facing", facing.name); put("resolution", resolution.name)
+        put("batterySaver", batterySaver); put("facing", facing.name); put("resolution", resolution.name)
         put("dogDetection", dogDetection); put("movementDetection", movementDetection)
         put("barkDetection", barkDetection); put("howlDetection", howlDetection)
         put("aiMode", aiMode.name); put("dogSensitivity", dogSensitivity.toDouble())
@@ -61,6 +63,7 @@ data class CameraSettings(
                 clipPreSec = j.optInt("clipPreSec", d.clipPreSec).coerceIn(0, 10),
                 clipDuringSec = j.optInt("clipDuringSec", d.clipDuringSec).coerceIn(2, 60),
                 clipPostSec = j.optInt("clipPostSec", d.clipPostSec).coerceIn(0, 15),
+                batterySaver = j.optBoolean("batterySaver", d.batterySaver),
                 updatedAtMs = j.optLong("updatedAtMs", 0),
             )
         }

@@ -8,6 +8,7 @@ import androidx.camera.core.CameraState
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -63,6 +64,11 @@ class CameraEngine @Inject constructor(@ApplicationContext private val ctx: Cont
     @Volatile var lastFrameAtMs: Long = 0L
         private set
 
+    /** 0 = deliver every frame. Battery saver caps what consumers see (the sensor itself keeps its rate). */
+    @Volatile var maxFps: Int = 0
+    private var lastDispatchMs = 0L
+    private var orientation: android.view.OrientationEventListener? = null
+
     fun addConsumer(c: FrameConsumer) { consumers.addIfAbsent(c) }
     fun removeConsumer(c: FrameConsumer) { consumers.remove(c) }
 
@@ -82,6 +88,7 @@ class CameraEngine @Inject constructor(@ApplicationContext private val ctx: Cont
             if (!p.hasCamera(selector)) throw IllegalStateException("This phone has no ${facing.name.lowercase()} camera")
 
             val rs = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY) // normal widescreen video
                 .setResolutionStrategy(
                     ResolutionStrategy(Size(resolution.width, resolution.height), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
                 ).build()
@@ -97,6 +104,7 @@ class CameraEngine @Inject constructor(@ApplicationContext private val ctx: Cont
             val cam = p.bindToLifecycle(owner, selector, newPreview, newAnalysis)
             preview = newPreview; analysis = newAnalysis; camera = cam
             observeCameraState(owner, cam, facing)
+            startAutoRotate()
         } catch (t: Throwable) {
             _state.value = CameraEngineState.Error(t.message ?: "Camera failed to start")
             throw t
@@ -127,9 +135,33 @@ class CameraEngine @Inject constructor(@ApplicationContext private val ctx: Cont
         else -> "Camera error (${e.code})"
     }
 
+    /** Follows the phone's physical orientation so streams, clips and AI always get upright frames. */
+    private fun startAutoRotate() {
+        orientation?.disable()
+        var last = -1
+        orientation = object : android.view.OrientationEventListener(ctx, android.hardware.SensorManager.SENSOR_DELAY_NORMAL) {
+            override fun onOrientationChanged(o: Int) {
+                if (o == ORIENTATION_UNKNOWN) return
+                val r = when (o) {
+                    in 45..134 -> android.view.Surface.ROTATION_270
+                    in 135..224 -> android.view.Surface.ROTATION_180
+                    in 225..314 -> android.view.Surface.ROTATION_90
+                    else -> android.view.Surface.ROTATION_0
+                }
+                if (r == last) return
+                last = r
+                analysis?.targetRotation = r; preview?.targetRotation = r
+            }
+        }.also { if (it.canDetectOrientation()) it.enable() }
+    }
+
     private fun dispatch(image: ImageProxy) {
         try {
-            lastFrameAtMs = System.currentTimeMillis()
+            val nowMs = System.currentTimeMillis()
+            val cap = maxFps
+            if (cap > 0 && nowMs - lastDispatchMs < 1000L / cap - 5) return // saver: skip this frame
+            lastDispatchMs = nowMs
+            lastFrameAtMs = nowMs
             for (c in consumers) runCatching { c.onFrame(image) }
         } finally {
             image.close()
@@ -143,6 +175,7 @@ class CameraEngine @Inject constructor(@ApplicationContext private val ctx: Cont
     }
 
     private fun unbind() {
+        orientation?.disable(); orientation = null
         removeStateObserver()
         analysis?.clearAnalyzer()
         provider?.unbindAll()

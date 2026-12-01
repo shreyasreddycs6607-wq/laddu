@@ -17,6 +17,8 @@ import javax.inject.Singleton
 /** Everything the camera dashboard shows, published by the monitoring service. */
 data class MonitorUi(
     val running: Boolean = false,
+    /** Battery saver is in effect right now (chosen by the user, or automatic at low battery). */
+    val saver: Boolean = false,
     val starting: Boolean = false,
     val error: String? = null,
     val warning: String? = null,

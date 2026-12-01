@@ -175,6 +175,14 @@ class CameraMonitoringService : LifecycleService() {
     private fun acquireLocks() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "laddu:monitoring").apply { setReferenceCounted(false); acquire() }
+        updateWifiLock()
+    }
+
+    /** The power-hungry Wi-Fi mode is only worth it while someone is watching, or when saver is off. */
+    private fun updateWifiLock() {
+        val want = !saverOn() || live.activeViewers.value > 0
+        if (!want) { runCatching { wifiLock?.takeIf { it.isHeld }?.release() }; wifiLock = null; return }
+        if (wifiLock?.isHeld == true) return
         runCatching {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             @Suppress("DEPRECATION")
@@ -183,6 +191,11 @@ class CameraMonitoringService : LifecycleService() {
             wifiLock = wm.createWifiLock(mode, "laddu:wifi").apply { setReferenceCounted(false); acquire() }
         }
     }
+
+    /** User's switch, or automatic when the battery is nearly empty and the phone is not charging. */
+    private fun saverOn() = current.batterySaver || (!healthNow.charging && healthNow.batteryPct in 0..20)
+    private fun effectiveRes(s: CameraSettings) = if (saverOn()) com.laddu.app.core.model.VideoResolution.VGA else s.resolution
+    private var appliedRes: com.laddu.app.core.model.VideoResolution? = null
 
     private fun releaseLocks() {
         runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
@@ -350,6 +363,7 @@ class CameraMonitoringService : LifecycleService() {
                 holder.update { it.copy(liveViewers = n) }
                 // While a viewer is connected, WebRTC owns the microphone and feeds bark detection.
                 if (n > 0) { audio.stop(); holder.update { it.copy(micActive = true) } } else updateAudio(current)
+                updateWifiLock()
             }
         }
 
@@ -359,11 +373,11 @@ class CameraMonitoringService : LifecycleService() {
             while (isActive) {
                 val s = currentStatus(true)
                 val now = System.currentTimeMillis()
-                if (onlineNow && (s != lastStatus && now - lastSent >= 5_000 || now - lastSent >= 30_000)) {
+                if (onlineNow && (s != lastStatus && now - lastSent >= 5_000 || now - lastSent >= (if (saverOn()) 60_000 else 30_000))) {
                     devices.heartbeat(cameraId, s)
                     lastSent = now; lastStatus = s
                 }
-                delay(2_000)
+                delay(if (saverOn()) 5_000 else 2_000)
             }
         }
         // 7) camera watchdog
@@ -420,7 +434,14 @@ class CameraMonitoringService : LifecycleService() {
 
     /** Applies AI profile (mode x thermal) to the pipeline and (re)loads models when needed. */
     private fun applyRuntimeConfig(s: CameraSettings, thermal: ThermalLevel) {
-        val profile = profileFor(s.aiMode, thermal)
+        val saver = saverOn()
+        val profile = profileFor(s.aiMode, thermal, saver)
+        cameraEngine.maxFps = if (saver) 10 else 0
+        clips.saver = saver
+        updateWifiLock()
+        holder.update { it.copy(saver = saver) }
+        // lower camera resolution while saving, back to the chosen one afterwards
+        if (appliedRes != null && appliedRes != effectiveRes(s)) lifecycleScope.launch { startCamera(s) }
         framePipeline.profile = profile
         engine.config = engine.config.copy(movementStartWindowMs = maxOf(5000L, profile.intervalMs * 4))
         lifecycleScope.launch(Dispatchers.Default) {
@@ -436,7 +457,8 @@ class CameraMonitoringService : LifecycleService() {
             return@withLock
         }
         withContext(Dispatchers.Main) {
-            runCatching { cameraEngine.start(this@CameraMonitoringService, s.facing, s.resolution) }
+            appliedRes = effectiveRes(s)
+            runCatching { cameraEngine.start(this@CameraMonitoringService, s.facing, appliedRes!!) }
         }
         framePipeline.reset()
     }

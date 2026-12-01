@@ -240,6 +240,8 @@ fun LiveContent(
 ) {
     val ctx = LocalContext.current
     var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    // The camera phone auto-rotates: follow the real shape of the picture (16:9 landscape, 9:16 when held upright).
+    var aspect by remember { mutableStateOf(16f / 9f) }
 
     Column(modifier.fillMaxSize().background(if (fullscreen) Color.Black else MaterialTheme.colorScheme.background).testTag("live_screen")) {
         if (!fullscreen) {
@@ -253,11 +255,11 @@ fun LiveContent(
             }
         }
         Box(
-            Modifier.fillMaxWidth().then(if (fullscreen) Modifier.weight(1f) else Modifier.padding(horizontal = 12.dp).aspectRatio(4f / 3f).clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))).background(Color.Black),
+            Modifier.fillMaxWidth().then(if (fullscreen) Modifier.weight(1f) else Modifier.padding(horizontal = 12.dp).aspectRatio(aspect.coerceAtLeast(0.75f)).clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))).background(Color.Black),
             contentAlignment = Alignment.Center,
         ) {
             if (eglContext != null && ui.video != null) {
-                VideoRenderer(ui.video, eglContext) { renderer = it }
+                VideoRenderer(ui.video, eglContext, onAspect = { aspect = it }) { renderer = it }
             }
             if (ui.state != LiveState.LIVE) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
@@ -352,11 +354,18 @@ private fun stateTone(s: LiveState) = when (s) {
 
 /** WebRTC renderer wrapped for Compose; always detaches the sink and releases the EGL surface. */
 @Composable
-fun VideoRenderer(track: VideoTrack, eglContext: org.webrtc.EglBase.Context, onReady: (SurfaceViewRenderer) -> Unit = {}) {
+fun VideoRenderer(track: VideoTrack, eglContext: org.webrtc.EglBase.Context, onAspect: (Float) -> Unit = {}, onReady: (SurfaceViewRenderer) -> Unit = {}) {
     val ctx = LocalContext.current
+    val aspectCb by rememberUpdatedState(onAspect)
     val view = remember(track) {
         SurfaceViewRenderer(ctx).apply {
-            init(eglContext, null)
+            init(eglContext, object : RendererCommon.RendererEvents {
+                override fun onFirstFrameRendered() {}
+                override fun onFrameResolutionChanged(w: Int, h: Int, rotation: Int) {
+                    val (rw, rh) = if (rotation % 180 == 0) w to h else h to w
+                    if (rw > 0 && rh > 0) post { aspectCb((rw.toFloat() / rh).coerceIn(9f / 16f, 16f / 9f)) }
+                }
+            })
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
             setEnableHardwareScaler(true)
         }

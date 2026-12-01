@@ -41,16 +41,17 @@ data class AiProfile(
     val motionIntervalMs: Long,
 )
 
-fun profileFor(mode: AiPerformanceMode, thermal: ThermalLevel): AiProfile {
+fun profileFor(mode: AiPerformanceMode, thermal: ThermalLevel, saver: Boolean = false): AiProfile {
     val base = when (mode) {
         AiPerformanceMode.LOW -> AiProfile(1500, 1, 320, 300)
         AiPerformanceMode.BALANCED -> AiProfile(700, 2, 320, 150)
         AiPerformanceMode.HIGH -> AiProfile(300, 4, 320, 100)
     }
+    val b = if (saver) base.copy(intervalMs = base.intervalMs * 2, threads = 1, motionIntervalMs = base.motionIntervalMs * 2) else base
     return when (thermal) {
-        ThermalLevel.NORMAL -> base
-        ThermalLevel.WARM -> base.copy(intervalMs = base.intervalMs * 2, threads = maxOf(1, base.threads - 1), motionIntervalMs = base.motionIntervalMs * 2)
-        ThermalLevel.HOT -> base.copy(intervalMs = base.intervalMs * 4, threads = 1, motionIntervalMs = base.motionIntervalMs * 4)
+        ThermalLevel.NORMAL -> b
+        ThermalLevel.WARM -> b.copy(intervalMs = b.intervalMs * 2, threads = maxOf(1, b.threads - 1), motionIntervalMs = b.motionIntervalMs * 2)
+        ThermalLevel.HOT -> b.copy(intervalMs = b.intervalMs * 4, threads = 1, motionIntervalMs = b.motionIntervalMs * 4)
     }
 }
 
